@@ -218,3 +218,75 @@ fn test_loop_recursion_from_other_instructions() {
     .unwrap();
     assert!(env.get_template("inf").unwrap().render(()).is_err());
 }
+
+/// Compiles `source` on a thread with a 2 MiB stack (the default for
+/// spawned threads), returning the compile result as text.  A stack
+/// overflow would abort the whole test process.
+fn compile_on_small_stack(source: String) -> Result<(), String> {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(move || {
+            let env = Environment::new();
+            env.template_from_str(&source)
+                .map(|_| ())
+                .map_err(|err| err.to_string())
+        })
+        .unwrap()
+        .join()
+        .unwrap()
+}
+
+/// Every kind of chain (`a + b + …`, `a ~ b ~ …`, `a and b and …`,
+/// `a.b.c…`, `a[0][0]…`, `f()()…`, `a|f|g…`, `a is t is t…`, `not not …`,
+/// `- - …`) builds one tree level per link.  The parser bounds the tree's
+/// depth, so a long chain is a syntax error instead of a stack overflow
+/// when the tree is compiled.
+#[test]
+fn test_long_chains_fail_instead_of_overflowing_the_stack() {
+    let n = 10_000;
+    let chains = [
+        format!("{{{{ 1{} }}}}", "+1".repeat(n)),
+        format!("{{{{ 'a'{} }}}}", "~'a'".repeat(n)),
+        format!("{{{{ true{} }}}}", " and true".repeat(n)),
+        format!("{{{{ x{} }}}}", ".y".repeat(n)),
+        format!("{{{{ x{} }}}}", "[0]".repeat(n)),
+        format!("{{{{ f{} }}}}", "()".repeat(n)),
+        format!("{{{{ 1{} }}}}", "|string".repeat(n)),
+        format!("{{{{ 1{} }}}}", " is number".repeat(n)),
+        format!("{{{{ {}true }}}}", "not ".repeat(n)),
+        format!("{{{{ {}1 }}}}", "- ".repeat(n)),
+    ];
+    for chain in chains {
+        let err = compile_on_small_stack(chain.clone()).unwrap_err();
+        assert!(
+            err.contains("maximum recursion limits"),
+            "{}: {err}",
+            &chain[..40]
+        );
+    }
+}
+
+/// Chains well inside the bound still compile, also inside expressions
+/// nested close to the nesting limit, and evaluate as before.
+#[test]
+fn test_long_chains_within_the_bound_compile() {
+    for source in [
+        format!("{{{{ 1{} }}}}", "+1".repeat(300)),
+        format!("{{{{ 1{} }}}}", "|string".repeat(300)),
+        format!("{{{{ x{} }}}}", ".y".repeat(300)),
+        format!(
+            "{{{{ {}1{}{} }}}}",
+            "(".repeat(60),
+            "+1".repeat(300),
+            ")".repeat(60)
+        ),
+        // Nesting alone is bounded as before (the nesting limit).
+        format!("{{{{ {}1{} }}}}", "(".repeat(70), ")".repeat(70)),
+    ] {
+        compile_on_small_stack(source.clone())
+            .unwrap_or_else(|err| panic!("{}: {err}", &source[..30]));
+    }
+    let env = Environment::new();
+    let source = format!("{{{{ 0{} }}}}", "+1".repeat(300));
+    assert_eq!(env.render_str(&source, ()).unwrap(), "300");
+}

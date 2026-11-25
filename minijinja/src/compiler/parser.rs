@@ -12,6 +12,12 @@ use crate::syntax::SyntaxConfig;
 use crate::value::Value;
 
 const MAX_RECURSION: usize = 150;
+/// The deepest expression tree the parser builds.  Operator, attribute,
+/// subscript, call and filter chains (`a ~ b ~ c`, `a.b.c`, `a|f|g`) are
+/// parsed in loops, but each link wraps the expression before it, and the
+/// compiler and other passes recurse once per level.  Without a bound, a
+/// few kilobytes of `{{ 1+1+…+1 }}` overflow the stack when compiling.
+const MAX_EXPR_DEPTH: usize = 500;
 const RESERVED_NAMES: [&str; 8] = [
     "true", "True", "false", "False", "none", "None", "loop", "self",
 ];
@@ -183,6 +189,9 @@ struct Parser<'a> {
     #[cfg(feature = "multi_template")]
     blocks: BTreeSet<&'a str>,
     depth: usize,
+    /// The depth of the expression tree being built: nesting
+    /// (`with_recursion_guard`) plus chain links (`chain_link`).
+    expr_depth: usize,
 }
 
 macro_rules! binop {
@@ -190,11 +199,13 @@ macro_rules! binop {
         fn $func(&mut self) -> Result<ast::Expr<'a>, Error> {
             let span = self.stream.current_span();
             let mut left = ok!(self.$next());
+            let mut links = 0;
             loop {
                 let op = match ok!(self.stream.current()) {
                     $($tok)*
                     _ => break,
                 };
+                ok!(self.chain_link(&mut links));
                 ok!(self.stream.next());
                 let right = ok!(self.$next());
                 left = ast::Expr::BinOp(Spanned::new(
@@ -202,6 +213,7 @@ macro_rules! binop {
                     self.stream.expand_span(span),
                 ));
             }
+            self.expr_depth -= links;
             Ok(left)
         }
     };
@@ -219,7 +231,7 @@ macro_rules! unaryop {
             Ok(ast::Expr::UnaryOp(Spanned::new(
                 ast::UnaryOp {
                     op,
-                    expr: ok!(self.$func()),
+                    expr: ok!(with_recursion_guard!(self, self.$func())),
                 },
                 self.stream.expand_span(span),
             )))
@@ -230,6 +242,7 @@ macro_rules! unaryop {
 macro_rules! with_recursion_guard {
     ($parser:expr, $expr:expr) => {{
         $parser.depth += 1;
+        $parser.expr_depth += 1;
         if $parser.depth > MAX_RECURSION {
             return Err(syntax_error(Cow::Borrowed(
                 "template exceeds maximum recursion limits",
@@ -237,6 +250,7 @@ macro_rules! with_recursion_guard {
         }
         let rv = $expr;
         $parser.depth -= 1;
+        $parser.expr_depth -= 1;
         rv
     }};
 }
@@ -264,6 +278,7 @@ impl<'a> Parser<'a> {
             #[cfg(feature = "multi_template")]
             blocks: BTreeSet::new(),
             depth: 0,
+            expr_depth: 0,
         }
     }
 
@@ -281,6 +296,19 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses an expression and asserts that there is no more input after it.
+    /// Counts one link of a chain against [`MAX_EXPR_DEPTH`] (the caller
+    /// takes `links` back off `expr_depth` when the chain ends).
+    fn chain_link(&mut self, links: &mut usize) -> Result<(), Error> {
+        *links += 1;
+        self.expr_depth += 1;
+        if self.expr_depth > MAX_EXPR_DEPTH {
+            return Err(syntax_error(Cow::Borrowed(
+                "template exceeds maximum recursion limits",
+            )));
+        }
+        Ok(())
+    }
+
     pub fn parse_standalone_expr(&mut self) -> Result<ast::Expr<'a>, Error> {
         self.parse_expr()
             .and_then(|result| {
@@ -433,7 +461,7 @@ impl<'a> Parser<'a> {
         }
         ok!(self.stream.next());
         let operand_span = self.stream.current_span();
-        let operand = ok!(self.parse_unary_only());
+        let operand = ok!(with_recursion_guard!(self, self.parse_unary_only()));
         let operand = ok!(self.parse_postfix(operand, operand_span));
         Ok(ast::Expr::UnaryOp(Spanned::new(
             ast::UnaryOp {
@@ -457,8 +485,12 @@ impl<'a> Parser<'a> {
         mut span: Span,
     ) -> Result<ast::Expr<'a>, Error> {
         let mut expr = expr;
+        let mut links = 0;
         loop {
             let next_span = self.stream.current_span();
+            if matches_token!(self, Token::Dot | Token::BracketOpen | Token::ParenOpen) {
+                ok!(self.chain_link(&mut links));
+            }
             match ok!(self.stream.current()) {
                 Some((Token::Dot, _)) => {
                     ok!(self.stream.next());
@@ -548,6 +580,7 @@ impl<'a> Parser<'a> {
             }
             span = next_span;
         }
+        self.expr_depth -= links;
         Ok(expr)
     }
 
@@ -575,7 +608,11 @@ impl<'a> Parser<'a> {
 
     fn parse_filter_expr(&mut self, expr: ast::Expr<'a>) -> Result<ast::Expr<'a>, Error> {
         let mut expr = expr;
+        let mut links = 0;
         loop {
+            if matches_token!(self, Token::Pipe | Token::Ident("is")) {
+                ok!(self.chain_link(&mut links));
+            }
             match ok!(self.stream.current()) {
                 Some((Token::Pipe, _)) => {
                     ok!(self.stream.next());
@@ -643,6 +680,7 @@ impl<'a> Parser<'a> {
                 _ => break,
             }
         }
+        self.expr_depth -= links;
         Ok(expr)
     }
 
