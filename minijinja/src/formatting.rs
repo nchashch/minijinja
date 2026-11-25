@@ -1072,7 +1072,10 @@ fn parse_till<'s>(cursor: &mut Cursor<'s>, end_delim: u8) -> Result<&'s str, Err
                 ),
             ));
         } else {
-            cursor.advance(1);
+            // step over a whole character: the key may hold non-ASCII text,
+            // and the cursor slices `str`s
+            let len = cursor.rest().chars().next().map_or(1, char::len_utf8);
+            cursor.advance(len);
         }
     }
     // don't include the closing delimiter

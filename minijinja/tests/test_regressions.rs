@@ -290,3 +290,22 @@ fn test_long_chains_within_the_bound_compile() {
     let source = format!("{{{{ 0{} }}}}", "+1".repeat(300));
     assert_eq!(env.render_str(&source, ()).unwrap(), "300");
 }
+
+#[test]
+#[cfg(feature = "builtins")]
+fn test_format_key_with_non_ascii_characters() {
+    let env = Environment::new();
+    let render = |source: &str| env.render_str(source, ());
+    // an unterminated key whose next character is multi-byte
+    assert!(render(r#"{{ "%(é" | format(1) }}"#).is_err());
+    assert!(render(r#"{{ "%(aé" | format(1) }}"#).is_err());
+    // a terminated non-ASCII key looks the name up
+    assert_eq!(
+        render(r#"{{ "%(é)s" | format({"é": 1}) }}"#).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        render(r#"{{ "%(名前)s!" | format({"名前": "x"}) }}"#).unwrap(),
+        "x!"
+    );
+}
