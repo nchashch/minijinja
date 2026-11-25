@@ -142,6 +142,14 @@ const BOMBS: &[&str] = &[
     "{{ ('a' * 10000)|replace('a', 'b' * 10000) }}",
     "{{ ([1] * 1000000)|join('x' * 1000) }}",
     "{{ ('x' * 100000)|join('y' * 1000) }}",
+    // results many times their input: checked before they are built
+    "{% set a = 'x' * 1000000 %}{{ ([a] * 100)|join|length }}",
+    "{% set a = 'x' * 1000000 %}{{ ([a] * 100)|join(',')|length }}",
+    "{{ ('x ' * 1500000)|split|length }}",
+    "{{ ('x,' * 1500000)|split(',')|length }}",
+    "{{ ('x\\n' * 1500000)|lines|length }}",
+    "{{ ('\"' * 5000000)|escape|length }}",
+    "{{ ('\"' * 5000000)|e|length }}",
     // work on big data
     "{% for i in range(100000) %}{{ big_list|sort|length }}{% endfor %}",
     "{% for i in range(100000) %}{{ big_list|last }}{% endfor %}",

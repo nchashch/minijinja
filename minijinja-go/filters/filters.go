@@ -1042,7 +1042,7 @@ func FilterBool(state State, val value.Value, _ []value.Value, _ map[string]valu
 //	  -> ["a", "b", "c"]
 //	{{ "a,b,c,d"|split(",", 2) }}
 //	  -> ["a", "b", "c,d"]
-func FilterSplit(_ State, val value.Value, args []value.Value, _ map[string]value.Value) (value.Value, error) {
+func FilterSplit(state State, val value.Value, args []value.Value, _ map[string]value.Value) (value.Value, error) {
 	s, err := stringOrBytesInput(val)
 	if err != nil {
 		return value.Undefined(), err
@@ -1061,6 +1061,18 @@ func FilterSplit(_ State, val value.Value, args []value.Value, _ map[string]valu
 	if len(args) > 1 {
 		if m, ok := args[1].AsInt(); ok {
 			maxSplits = int(m) + 1
+		}
+	}
+
+	// A string of short words becomes one value per word, many times the
+	// string's size: check that the pieces can be paid for before splitting.
+	if fuelOf(state) != nil {
+		pieces := countPieces(s, splitOn)
+		if maxSplits > 0 && pieces > maxSplits {
+			pieces = maxSplits
+		}
+		if err := ensureSlots(state, pieces); err != nil {
+			return value.Undefined(), err
 		}
 	}
 
@@ -1085,6 +1097,27 @@ func FilterSplit(_ State, val value.Value, args []value.Value, _ map[string]valu
 		result[i] = preserveSafety(val, p)
 	}
 	return value.FromSlice(result), nil
+}
+
+// countPieces counts the pieces split would produce without building them.
+func countPieces(s string, splitOn *string) int {
+	if splitOn == nil {
+		pieces := 0
+		inField := false
+		for _, r := range s {
+			if unicode.IsSpace(r) {
+				inField = false
+			} else if !inField {
+				inField = true
+				pieces++
+			}
+		}
+		return pieces
+	}
+	if *splitOn == "" {
+		return utf8.RuneCountInString(s)
+	}
+	return strings.Count(s, *splitOn) + 1
 }
 
 func splitWhitespaceN(s string, n int) []string {
@@ -1123,10 +1156,16 @@ func splitWhitespaceN(s string, n int) []string {
 //
 //	{{ "foo\nbar\nbaz"|lines }}
 //	  -> ["foo", "bar", "baz"]
-func FilterLines(_ State, val value.Value, _ []value.Value, _ map[string]value.Value) (value.Value, error) {
+func FilterLines(state State, val value.Value, _ []value.Value, _ map[string]value.Value) (value.Value, error) {
 	s, err := stringOrBytesInput(val)
 	if err != nil {
 		return value.Undefined(), err
+	}
+	// Check that the lines can be paid for before splitting (see split).
+	if fuelOf(state) != nil {
+		if err := ensureSlots(state, strings.Count(s, "\n")+1); err != nil {
+			return value.Undefined(), err
+		}
 	}
 
 	var lines []string
@@ -1621,8 +1660,12 @@ func joinItems(state State, items []value.Value, sep string, format func(value.V
 		parts[i] = str
 		size = saturatingAdd(size, len(str))
 	}
-	if sep != "" && len(parts) > 1 && fuelOf(state) != nil {
-		size = saturatingAdd(size, saturatingMul(len(sep), len(parts)-1))
+	// The items can repeat one large string, so check the result even
+	// without a separator.
+	if fuelOf(state) != nil {
+		if sep != "" && len(parts) > 1 {
+			size = saturatingAdd(size, saturatingMul(len(sep), len(parts)-1))
+		}
 		if err := ensureBytes(state, size); err != nil {
 			return "", err
 		}

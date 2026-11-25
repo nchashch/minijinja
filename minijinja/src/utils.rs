@@ -379,6 +379,19 @@ impl UndefinedBehavior {
 /// Helper to HTML escape a string.
 pub struct HtmlEscape<'a>(pub &'a str);
 
+/// The length of `s` once HTML-escaped by [`HtmlEscape`], computed without
+/// building it (so its size can be checked against fuel first).
+pub(crate) fn html_escaped_len(s: &str) -> usize {
+    s.bytes().fold(s.len(), |len, byte| {
+        len + match byte {
+            b'<' | b'>' => 3,
+            b'&' => 4,
+            b'"' | b'\'' | b'/' => 5,
+            _ => 0,
+        }
+    })
+}
+
 impl fmt::Display for HtmlEscape<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         #[cfg(feature = "v_htmlescape")]
@@ -683,6 +696,24 @@ mod tests {
         let input = "<>&\"'/";
         let output = HtmlEscape(input).to_string();
         assert_eq!(output, "&lt;&gt;&amp;&quot;&#x27;&#x2f;");
+    }
+
+    #[test]
+    fn test_html_escaped_len_matches_the_escaper() {
+        for input in [
+            "",
+            "plain",
+            "<>&\"'/",
+            "a < b && c > d",
+            "\"quoted\" and 'single' / slashes",
+            "ünïcödé <tag attr=\"x\">",
+        ] {
+            assert_eq!(
+                html_escaped_len(input),
+                HtmlEscape(input).to_string().len(),
+                "{input:?}"
+            );
+        }
     }
 
     #[test]

@@ -156,6 +156,14 @@ pub fn escape(state: &mut State, v: &Value) -> Result<Value, Error> {
         },
         other => other.clone(),
     };
+    // Escaping grows a string up to six times (`"` is `&quot;`): check that
+    // the escaped string can be paid for before building it.
+    if let Some(s) = v.as_str() {
+        ok!(state.ensure_bytes(match auto_escape {
+            AutoEscape::Html => crate::utils::html_escaped_len(s),
+            _ => s.len(),
+        }));
+    }
     let mut rv = match v.as_str() {
         Some(s) => String::with_capacity(s.len()),
         None => String::new(),
@@ -781,15 +789,19 @@ mod builtins {
         attribute: Option<&str>,
         kwargs: Kwargs,
     ) -> Result<Value, Error> {
-        // The joiner is repeated for every item, so the size of the result is
-        // not bounded by the size of the items.  This charges for every item
-        // and checks that the output can be paid for before it grows.
-        fn charge_join(state: &State, output: &str, joiner: &str) -> Result<(), Error> {
+        // The joiner is repeated for every item and the items can repeat
+        // one large string, so the size of the result is not bounded by the
+        // size of the items.  This charges for every item and checks that
+        // the output, the joiner and the next item can be paid for before
+        // the output grows.
+        fn charge_join(state: &State, output: &str, joiner: &str, item: &str) -> Result<(), Error> {
             ok!(state.charge_items(1));
-            if !joiner.is_empty() {
-                ok!(state.ensure_bytes(output.len().saturating_add(joiner.len())));
-            }
-            Ok(())
+            state.ensure_bytes(
+                output
+                    .len()
+                    .saturating_add(joiner.len())
+                    .saturating_add(item.len()),
+            )
         }
 
         fn join_plain(
@@ -799,16 +811,19 @@ mod builtins {
         ) -> Result<String, Error> {
             let mut output = String::new();
             for (idx, item) in iter.enumerate() {
-                ok!(charge_join(state, &output, joiner));
                 ok!(item.check());
-                if idx > 0 {
-                    output.push_str(joiner);
-                }
-                if let Some(string) = item.as_str() {
-                    output.push_str(string);
-                } else {
-                    write!(output, "{item}").ok();
-                }
+                let joiner = if idx > 0 { joiner } else { "" };
+                let formatted;
+                let text = match item.as_str() {
+                    Some(string) => string,
+                    None => {
+                        formatted = item.to_string();
+                        &formatted
+                    }
+                };
+                ok!(charge_join(state, &output, joiner, text));
+                output.push_str(joiner);
+                output.push_str(text);
             }
             Ok(output)
         }
@@ -820,16 +835,18 @@ mod builtins {
         ) -> Result<String, Error> {
             let mut output = String::new();
             for (idx, item) in iter.enumerate() {
-                ok!(charge_join(state, &output, joiner));
                 ok!(item.check());
-                if idx > 0 {
-                    output.push_str(joiner);
-                }
-                if item.is_safe() {
-                    output.push_str(item.as_str().unwrap());
+                let joiner = if idx > 0 { joiner } else { "" };
+                let formatted;
+                let text = if item.is_safe() {
+                    item.as_str().unwrap()
                 } else {
-                    output.push_str(&ok!(state.format(item)));
-                }
+                    formatted = ok!(state.format(item));
+                    &formatted
+                };
+                ok!(charge_join(state, &output, joiner, text));
+                output.push_str(joiner);
+                output.push_str(text);
             }
             Ok(output)
         }
@@ -929,6 +946,46 @@ mod builtins {
             (None, Some(n)) => Value::from_iter(splitn_whitespace(&string, n).map(wrap)),
             (Some(sep), Some(n)) => Value::from_iter(string.splitn(n, sep.as_ref()).map(wrap)),
         })
+    }
+
+    /// Like [`split`], but checks that the pieces can be paid for with the
+    /// render's fuel before building them.
+    ///
+    /// This is the implementation registered for the `split` filter: a
+    /// string of short words becomes a list with one value per word, many
+    /// times the string's size.
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn split_checked(
+        state: &State,
+        value: &Value,
+        split: Option<Arc<str>>,
+        maxsplits: Option<i64>,
+    ) -> Result<Value, Error> {
+        if let Some(string) = value.as_str() {
+            let limit = maxsplits
+                .and_then(|x| if x >= 0 { Some(x as usize + 1) } else { None })
+                .unwrap_or(usize::MAX);
+            let pieces = match split.as_deref() {
+                None => string.split_whitespace().take(limit).count(),
+                Some(sep) => string.split(sep).take(limit).count(),
+            };
+            ok!(state.ensure_slots(pieces));
+            ok!(state.ensure_bytes(string.len()));
+        }
+        self::split(value, split, maxsplits)
+    }
+
+    /// Like [`lines`], but checks that the lines can be paid for with the
+    /// render's fuel before building them.
+    ///
+    /// This is the implementation registered for the `lines` filter.
+    #[cfg_attr(docsrs, doc(cfg(feature = "builtins")))]
+    pub fn lines_checked(state: &State, value: &Value) -> Result<Value, Error> {
+        if let Some(string) = value.as_str() {
+            ok!(state.ensure_slots(string.lines().count()));
+            ok!(state.ensure_bytes(string.len()));
+        }
+        self::lines(value)
     }
 
     /// Splits a string into lines.
