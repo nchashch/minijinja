@@ -479,6 +479,7 @@ impl<'env> Executor<'env> {
                 }
                 Instruction::Emit => {
                     let value = stack.pop();
+                    ctx_ok!(state.charge_walk(&value));
                     // formatting containers walks them which is a lot more
                     // expensive than writing out a string.
                     #[cfg(feature = "fuel")]
@@ -686,6 +687,10 @@ impl<'env> Executor<'env> {
                     // like emitting, formatting containers into the string
                     // is more expensive than copying strings.
                     let formats_object = b.as_object().is_some() || a.as_object().is_some();
+                    if formats_object {
+                        ctx_ok!(state.charge_walk(&b));
+                        ctx_ok!(state.charge_walk(&a));
+                    }
                     let rv = charge_value!(if ops::needs_markup_concat(state, &b, &a) {
                         ctx_ok!(ops::markup_concat(state, &b, &a))
                     } else {
@@ -703,6 +708,10 @@ impl<'env> Executor<'env> {
                     // we are in strict mode.
                     ctx_ok!(state.undefined_behavior().assert_iterable(&a));
                     ctx_ok!(state.undefined_behavior().assert_value_not_undefined(&b));
+                    // comparing a container with each item walks both.
+                    if b.as_object().is_some() {
+                        ctx_ok!(state.charge_walk(&a));
+                    }
                     stack.push(ctx_ok!(ops::contains(Some(state), &a, &b)));
                 }
                 Instruction::CompareAndPreserve(op) => {

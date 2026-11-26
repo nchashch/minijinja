@@ -927,10 +927,58 @@ pub(crate) fn ensure_fuel_for_binop(
     Ok(())
 }
 
+/// Returns how many items walking `value` deeply visits: every item of
+/// every list and map in it, nested, counted up to `limit` (past it, the
+/// walk stops and `limit + 1` is returned).
+///
+/// Formatting, comparing or searching containers visits each of them, and a
+/// container can hold far more items than it cost to create: a lazily
+/// repeated sequence holds up to [`MAX_REPEATED_SEQUENCE_LEN`] for nothing,
+/// and containers holding the same container share its items.  Those
+/// operations pay for the walk first (and constant folding declines it).
+/// Lists without a known length are not walked: they are formatted without
+/// iterating, and may be one-shot iterators.
+///
+pub(crate) fn deep_item_count(value: &Value, limit: u64) -> u64 {
+    if value.as_object().is_none() {
+        return 0;
+    }
+    let mut count = 0u64;
+    let mut pending: Vec<Box<dyn Iterator<Item = Value>>> =
+        vec![Box::new(std::iter::once(value.clone()))];
+    while let Some(items) = pending.last_mut() {
+        let Some(item) = items.next() else {
+            pending.pop();
+            continue;
+        };
+        let Some(obj) = item.as_object() else {
+            continue;
+        };
+        let len = obj.enumerator_len();
+        if len.is_some_and(|len| count.saturating_add(len as u64) > limit) {
+            return limit.saturating_add(1);
+        }
+        let nested: Option<Box<dyn Iterator<Item = Value>>> = match obj.repr() {
+            ObjectRepr::Map => obj.try_iter_pairs().map(|pairs| {
+                Box::new(pairs.flat_map(|(k, v)| [k, v])) as Box<dyn Iterator<Item = Value>>
+            }),
+            ObjectRepr::Seq | ObjectRepr::Iterable if len.is_some() => obj
+                .try_iter()
+                .map(|iter| Box::new(iter) as Box<dyn Iterator<Item = Value>>),
+            _ => None,
+        };
+        if let Some(nested) = nested {
+            count = count.saturating_add(len.unwrap_or(0) as u64);
+            pending.push(nested);
+        }
+    }
+    count
+}
+
 /// Charges fuel for comparing two values.
 ///
-/// Comparing containers needs to visit their items, so this charges for the
-/// items of the shorter one.
+/// Comparing containers needs to visit their items, nested ones included,
+/// so this charges for the items of the smaller one.
 #[inline(always)]
 pub(crate) fn charge_fuel_for_compare(
     _state: &State,
@@ -942,9 +990,11 @@ pub(crate) fn charge_fuel_for_compare(
         if _state.fuel_tracker().is_some() {
             if let (Some(a), Some(b)) = (_lhs.as_object(), _rhs.as_object()) {
                 if !a.is_same_object(b) {
-                    if let (Some(a_len), Some(b_len)) = (a.enumerator_len(), b.enumerator_len()) {
-                        return _state.charge_items(a_len.min(b_len));
-                    }
+                    use crate::vm::fuel::ITEM_COST;
+                    let tracker = _state.fuel_tracker().unwrap();
+                    let limit = tracker.remaining_units() / ITEM_COST;
+                    let items = deep_item_count(_lhs, limit).min(deep_item_count(_rhs, limit));
+                    return _state.charge_items(items as usize);
                 }
             }
         }

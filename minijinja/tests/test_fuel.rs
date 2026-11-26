@@ -132,3 +132,34 @@ fn test_custom_consume_fuel() {
     env.set_fuel(None);
     assert_eq!(env.render_str("{{ expensive(500) }}", ()).unwrap(), "500");
 }
+
+/// Walking a container deeply (printing it, `~`, `in`, comparing it) is
+/// charged before the walk: a lazily repeated sequence, or containers
+/// sharing a large one, hold far more items than they cost to create.
+#[test]
+fn test_deep_walks_consume_fuel_first() {
+    let mut env = Environment::new();
+    env.set_fuel(Some(100_000));
+    for source in [
+        "{{ [n] * 100000000 }}",
+        "{{ [n] * 100000000 ~ 'x' }}",
+        "{{ [[n] * 100000] * 100000 ~ 'x' }}",
+        "{{ ([[n] * 100000] * 100000) | string }}",
+        "{{ [n] in [[n] * 100000] * 100000 }}",
+        "{{ ([n] * 100000000) == ([n] * 100000000) }}",
+        "{{ [[n] * 100000] * 100000 == [[n] * 100000] * 100000 }}",
+    ] {
+        env.add_template("test", source).unwrap();
+        let t = env.get_template("test").unwrap();
+        let started = std::time::Instant::now();
+        let err = t.render(context!(n => 1)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::OutOfFuel, "{source}");
+        // Charged by a walk that stops when the fuel does, not by the work.
+        assert!(started.elapsed().as_secs() < 2, "{source}");
+    }
+    // Small containers are charged a little and print as before.
+    env.add_template("test", "{{ [n] * 3 }}|{{ [n, 2] ~ '' }}|{{ [n] in [[n]] }}")
+        .unwrap();
+    let t = env.get_template("test").unwrap();
+    assert_eq!(t.render(context!(n => 1)).unwrap(), "[1, 1, 1]|[1, 2]|True");
+}

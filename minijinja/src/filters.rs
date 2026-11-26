@@ -1743,6 +1743,7 @@ mod builtins {
         Ok(if value.kind() == ValueKind::String {
             value.clone()
         } else {
+            ok!(state.charge_walk(value));
             let rv = value.to_string();
             if value.as_object().is_some() {
                 ok!(state.charge_serialized(rv.len()));

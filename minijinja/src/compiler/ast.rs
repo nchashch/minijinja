@@ -247,7 +247,33 @@ impl Expr<'_> {
 /// values are created at runtime where they are subject to fuel.
 const MAX_FOLDED_SIZE: u64 = 1024;
 
+/// Constant folding only walks containers holding up to this many items,
+/// nested ones included (formatting, comparing or searching them, or
+/// repeating them).  Larger ones are left to runtime where walking them is
+/// subject to fuel.
+const MAX_FOLDED_ITEMS: u64 = MAX_FOLDED_SIZE / ops::SLOT_COST;
+
+/// Whether folding an operation on these operands would walk more than
+/// [`MAX_FOLDED_ITEMS`] items (or, for `*`, create a container holding
+/// more).
+fn exceeds_fold_walk(op: Option<BinOpKind>, left: &Value, right: &Value) -> bool {
+    let items = |v: &Value| ops::deep_item_count(v, MAX_FOLDED_ITEMS);
+    if let Some(BinOpKind::Mul) = op {
+        let (repeated, n) = if left.as_usize().is_some() {
+            (right, left)
+        } else {
+            (left, right)
+        };
+        let n = n.as_usize().unwrap_or(0) as u64;
+        return items(repeated).saturating_mul(n) > MAX_FOLDED_ITEMS;
+    }
+    items(left) > MAX_FOLDED_ITEMS || items(right) > MAX_FOLDED_ITEMS
+}
+
 fn eval_binop(op: BinOpKind, left: &Value, right: &Value) -> Option<Value> {
+    if exceeds_fold_walk(Some(op), left, right) {
+        return None;
+    }
     let alloc_op = match op {
         BinOpKind::Add => Some("add"),
         BinOpKind::Mul => Some("mul"),
@@ -289,6 +315,9 @@ fn eval_binop(op: BinOpKind, left: &Value, right: &Value) -> Option<Value> {
 }
 
 fn eval_compare(op: CompareOpKind, left: &Value, right: &Value) -> Option<Value> {
+    if exceeds_fold_walk(None, left, right) {
+        return None;
+    }
     match op {
         CompareOpKind::Eq => Some(Value::from(left == right)),
         CompareOpKind::Ne => Some(Value::from(left != right)),

@@ -998,3 +998,29 @@ fn test_test_caching() {
     let rv = env.get_template("child.txt").unwrap().render(()).unwrap();
     assert_eq!(rv, "False");
 }
+
+/// Constant folding doesn't walk or build large containers: those
+/// expressions are left to runtime, where they are subject to fuel.
+#[test]
+fn test_constant_folding_declines_large_containers() {
+    let env = Environment::new();
+    for source in [
+        "{{ [none] * 18446744 ~ 'x' }}",
+        "{{ 1 in ([2] * 100000000) }}",
+        "{{ ([1] * 100000000) == ([1] * 100000000) }}",
+        "{{ [[1] * 100000] * 100000 ~ 'x' }}",
+    ] {
+        let started = std::time::Instant::now();
+        let tmpl = env.template_from_str(source).unwrap();
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "{source} compiled slowly"
+        );
+        drop(tmpl);
+    }
+    // Small constants still fold and render.
+    let tmpl = env
+        .template_from_str("{{ [1] * 3 ~ '' }}|{{ 2 in [1, 2] }}")
+        .unwrap();
+    assert_eq!(tmpl.render(()).unwrap(), "[1, 1, 1]|True");
+}

@@ -733,6 +733,26 @@ impl State<'_, '_> {
         Ok(())
     }
 
+    /// Charges fuel for walking `value` deeply (formatting, comparing or
+    /// searching it): an item each for every item of every list and map in
+    /// it, counted only as far as the remaining fuel reaches.
+    #[inline(always)]
+    pub(crate) fn charge_walk(&self, _value: &Value) -> Result<(), Error> {
+        #[cfg(feature = "fuel")]
+        {
+            if let Some(ref tracker) = self.fuel_tracker {
+                if _value.as_object().is_some() {
+                    use crate::value::ops::deep_item_count;
+                    use crate::vm::fuel::{cost_of, ITEM_COST};
+                    let limit = tracker.remaining_units() / ITEM_COST;
+                    let items = deep_item_count(_value, limit);
+                    return tracker.consume(cost_of(items as usize, ITEM_COST));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Charges fuel for looking up an item in a sorted collection of `n`
     /// items.
     #[inline(always)]
