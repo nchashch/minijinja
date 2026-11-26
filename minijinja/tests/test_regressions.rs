@@ -309,3 +309,20 @@ fn test_format_key_with_non_ascii_characters() {
         "x!"
     );
 }
+
+#[test]
+#[cfg(feature = "builtins")]
+fn test_format_integer_with_a_large_precision() {
+    let env = Environment::new();
+    // past u16::MAX, which Rust's formatting machinery refuses
+    let rv = env
+        .render_str(r#"{{ "%.70000f" | format(1) }}"#, ())
+        .unwrap();
+    assert_eq!(rv.len(), 70002);
+    assert!(rv.starts_with("1.000") && rv.ends_with("000"));
+    assert_eq!(
+        env.render_str(r#"{{ "%.3f|%.0f" | format(7, 7) }}"#, ())
+            .unwrap(),
+        "7.000|7"
+    );
+}

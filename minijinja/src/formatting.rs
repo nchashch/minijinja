@@ -538,7 +538,9 @@ impl FormatSpec {
             Type::LowerF | Type::UpperF => {
                 let prec = self.precision.unwrap_or(6);
                 let num = if prec != 0 {
-                    format!("{}.{:0prec$}", val, 0)
+                    // the zeros are written out: Rust's formatting machinery
+                    // panics for dynamic precisions above u16::MAX
+                    format!("{}.{}", val, "0".repeat(prec))
                 } else {
                     format!("{}", val)
                 };
