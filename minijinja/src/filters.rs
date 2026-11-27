@@ -1951,9 +1951,15 @@ mod builtins {
             None => crate::json::JsonStyle::Spaced,
         };
         // When this filter is used the return value is safe for both HTML and JSON
-        let rv = ok!(crate::json::to_json(value, style, true).map_err(|err| {
-            Error::new(ErrorKind::InvalidOperation, "cannot serialize to JSON").with_source(err)
-        }));
+        let limit = state.and_then(|state| state.serialized_limit());
+        let rv = ok!(
+            crate::json::to_json_within(value, style, true, limit).map_err(|err| {
+                if err.kind() == ErrorKind::OutOfFuel {
+                    return err;
+                }
+                Error::new(ErrorKind::InvalidOperation, "cannot serialize to JSON").with_source(err)
+            })
+        );
         if let Some(state) = state {
             ok!(state.charge_serialized(rv.len()));
         }

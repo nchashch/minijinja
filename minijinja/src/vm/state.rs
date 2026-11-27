@@ -782,6 +782,22 @@ impl State<'_, '_> {
         Ok(())
     }
 
+    /// The most bytes of serialized output the remaining fuel could pay for
+    /// ([`charge_serialized`](Self::charge_serialized)'s rate), or `None`
+    /// without fuel.
+    #[inline(always)]
+    pub(crate) fn serialized_limit(&self) -> Option<usize> {
+        #[cfg(feature = "fuel")]
+        {
+            use crate::vm::fuel::{BYTE_COST, SERIALIZED_BYTE_COST};
+            if let Some(ref tracker) = self.fuel_tracker {
+                let units = tracker.remaining_units() / (SERIALIZED_BYTE_COST - BYTE_COST);
+                return Some(usize::try_from(units).unwrap_or(usize::MAX));
+            }
+        }
+        None
+    }
+
     /// Charges fuel for one format specifier of the `format` filter.
     #[inline(always)]
     pub(crate) fn charge_format_spec(&self) -> Result<(), Error> {

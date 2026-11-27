@@ -29,11 +29,28 @@ pub(crate) enum JsonStyle {
 /// in strings so that the output can be embedded in HTML (including script
 /// tags and single quoted attributes).
 pub(crate) fn to_json(value: &Value, style: JsonStyle, html_safe: bool) -> Result<String, Error> {
+    to_json_within(value, style, html_safe, None)
+}
+
+/// Serializes a value to JSON like [`to_json`], failing with
+/// [`ErrorKind::OutOfFuel`] instead of indenting the output past `limit`
+/// bytes.
+///
+/// Pretty printing writes `indent × depth` spaces before every item, which
+/// is not bounded by the size of the value: `[1]|tojson(50000000000000)`
+/// would write 50 TB.
+pub(crate) fn to_json_within(
+    value: &Value,
+    style: JsonStyle,
+    html_safe: bool,
+    limit: Option<usize>,
+) -> Result<String, Error> {
     let mut writer = JsonWriter {
         out: String::new(),
         style,
         html_safe,
         depth: 0,
+        limit,
     };
     ok!(writer.write_value(value));
     Ok(writer.out)
@@ -44,6 +61,7 @@ struct JsonWriter {
     style: JsonStyle,
     html_safe: bool,
     depth: usize,
+    limit: Option<usize>,
 }
 
 impl JsonWriter {
@@ -68,10 +86,10 @@ impl JsonWriter {
             ValueRepr::Bytes(ref b) => {
                 self.begin_container('[');
                 for (idx, byte) in b.iter().enumerate() {
-                    self.begin_item(idx == 0);
+                    ok!(self.begin_item(idx == 0));
                     write_int(&mut self.out, *byte);
                 }
-                self.end_container(']', b.is_empty());
+                ok!(self.end_container(']', b.is_empty()));
             }
             ValueRepr::Object(ref obj) => match obj.repr() {
                 ObjectRepr::Plain => self.write_str(&obj.to_string()),
@@ -81,12 +99,12 @@ impl JsonWriter {
                     if let Some(iter) = obj.try_iter() {
                         for item in checked(iter) {
                             let item = ok!(item);
-                            self.begin_item(empty);
+                            ok!(self.begin_item(empty));
                             empty = false;
                             ok!(self.write_value(&item));
                         }
                     }
-                    self.end_container(']', empty);
+                    ok!(self.end_container(']', empty));
                 }
                 ObjectRepr::Map => {
                     self.begin_container('{');
@@ -94,7 +112,7 @@ impl JsonWriter {
                     if let Some(iter) = obj.try_iter_pairs() {
                         for pair in checked(iter) {
                             let (key, value) = ok!(pair);
-                            self.begin_item(empty);
+                            ok!(self.begin_item(empty));
                             empty = false;
                             ok!(self.write_key(&key));
                             self.out.push_str(match self.style {
@@ -104,7 +122,7 @@ impl JsonWriter {
                             ok!(self.write_value(&value));
                         }
                     }
-                    self.end_container('}', empty);
+                    ok!(self.end_container('}', empty));
                 }
             },
         }
@@ -150,7 +168,7 @@ impl JsonWriter {
         self.out.push(open);
     }
 
-    fn begin_item(&mut self, first: bool) {
+    fn begin_item(&mut self, first: bool) -> Result<(), Error> {
         match self.style {
             JsonStyle::Compact => {
                 if !first {
@@ -164,26 +182,33 @@ impl JsonWriter {
             }
             JsonStyle::Pretty(indent) => {
                 self.out.push_str(if first { "\n" } else { ",\n" });
-                self.write_indent(indent);
+                ok!(self.write_indent(indent));
             }
         }
+        Ok(())
     }
 
-    fn end_container(&mut self, close: char, empty: bool) {
+    fn end_container(&mut self, close: char, empty: bool) -> Result<(), Error> {
         self.depth -= 1;
         if let JsonStyle::Pretty(indent) = self.style {
             if !empty {
                 self.out.push('\n');
-                self.write_indent(indent);
+                ok!(self.write_indent(indent));
             }
         }
         self.out.push(close);
+        Ok(())
     }
 
-    fn write_indent(&mut self, indent: usize) {
-        for _ in 0..indent * self.depth {
-            self.out.push(' ');
+    fn write_indent(&mut self, indent: usize) -> Result<(), Error> {
+        let spaces = indent.saturating_mul(self.depth);
+        if let Some(limit) = self.limit {
+            if self.out.len().saturating_add(spaces) > limit {
+                return Err(Error::from(ErrorKind::OutOfFuel));
+            }
         }
+        self.out.extend(std::iter::repeat(' ').take(spaces));
+        Ok(())
     }
 
     /// Writes a JSON string literal.

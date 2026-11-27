@@ -163,3 +163,33 @@ fn test_deep_walks_consume_fuel_first() {
     let t = env.get_template("test").unwrap();
     assert_eq!(t.render(context!(n => 1)).unwrap(), "[1, 1, 1]|[1, 2]|True");
 }
+
+#[test]
+#[cfg(feature = "json")]
+fn test_tojson_indent_is_bounded_by_fuel() {
+    let mut env = Environment::new();
+    env.set_fuel(Some(100_000));
+    for source in [
+        "{{ [n] | tojson(50000000000000) }}",
+        "{{ {'a': [n]} | tojson(indent=18446744073709551615) }}",
+        "{{ [[[n]]] | tojson(1000000) }}",
+    ] {
+        env.add_template("test", source).unwrap();
+        let t = env.get_template("test").unwrap();
+        let started = std::time::Instant::now();
+        let err = t.render(context!(n => 1)).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::OutOfFuel, "{source}");
+        assert!(started.elapsed().as_secs() < 2, "{source}");
+    }
+    // Ordinary indents print as before; an empty value has nothing to indent.
+    env.add_template(
+        "test",
+        "{{ {'a': [n]} | tojson(2) }}|{{ {} | tojson(50000000000000) }}",
+    )
+    .unwrap();
+    let t = env.get_template("test").unwrap();
+    assert_eq!(
+        t.render(context!(n => 1)).unwrap(),
+        "{\n  \"a\": [\n    1\n  ]\n}|{}"
+    );
+}
