@@ -480,6 +480,7 @@ impl<'env> Executor<'env> {
                 Instruction::Emit => {
                     let value = stack.pop();
                     ctx_ok!(state.charge_walk(&value));
+                    ctx_ok!(state.ensure_serialized(&value));
                     // formatting containers walks them which is a lot more
                     // expensive than writing out a string.
                     #[cfg(feature = "fuel")]
@@ -690,6 +691,7 @@ impl<'env> Executor<'env> {
                     if formats_object {
                         ctx_ok!(state.charge_walk(&b));
                         ctx_ok!(state.charge_walk(&a));
+                        ctx_ok!(state.ensure_serialized_pair(&b, &a));
                     }
                     let rv = charge_value!(if ops::needs_markup_concat(state, &b, &a) {
                         ctx_ok!(ops::markup_concat(state, &b, &a))

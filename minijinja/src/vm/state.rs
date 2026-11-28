@@ -766,6 +766,56 @@ impl State<'_, '_> {
         Ok(())
     }
 
+    /// Checks that serializing a container `value` (including strings nested
+    /// inside it) could still be paid for at [`SERIALIZED_BYTE_COST`] before
+    /// allocating the serialized string.
+    #[inline(always)]
+    pub(crate) fn ensure_serialized(&self, _value: &Value) -> Result<(), Error> {
+        #[cfg(feature = "fuel")]
+        {
+            if let Some(ref tracker) = self.fuel_tracker {
+                if _value.as_object().is_some() {
+                    use crate::value::ops::deep_serialized_bytes;
+                    use crate::vm::fuel::{cost_of, SERIALIZED_BYTE_COST};
+                    let limit = tracker.remaining_units() / SERIALIZED_BYTE_COST;
+                    let bytes = deep_serialized_bytes(_value, limit);
+                    return tracker.ensure(cost_of(
+                        usize::try_from(bytes).unwrap_or(usize::MAX),
+                        SERIALIZED_BYTE_COST,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks that serializing two concatenated values (`~`) could still be
+    /// paid for at [`SERIALIZED_BYTE_COST`] before allocating.
+    #[inline(always)]
+    pub(crate) fn ensure_serialized_pair(&self, _a: &Value, _b: &Value) -> Result<(), Error> {
+        #[cfg(feature = "fuel")]
+        {
+            if let Some(ref tracker) = self.fuel_tracker {
+                if _a.as_object().is_some() || _b.as_object().is_some() {
+                    use crate::value::ops::deep_serialized_bytes;
+                    use crate::vm::fuel::{cost_of, SERIALIZED_BYTE_COST};
+                    let limit = tracker.remaining_units() / SERIALIZED_BYTE_COST;
+                    let a_bytes = deep_serialized_bytes(_a, limit);
+                    let total = if a_bytes > limit {
+                        a_bytes
+                    } else {
+                        a_bytes.saturating_add(deep_serialized_bytes(_b, limit - a_bytes))
+                    };
+                    return tracker.ensure(cost_of(
+                        usize::try_from(total).unwrap_or(usize::MAX),
+                        SERIALIZED_BYTE_COST,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Charges the extra fuel for serializing a value into `n` bytes.
     ///
     /// The engine already charges for the bytes of the resulting string, this

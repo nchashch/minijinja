@@ -254,10 +254,11 @@ const MAX_FOLDED_SIZE: u64 = 1024;
 const MAX_FOLDED_ITEMS: u64 = MAX_FOLDED_SIZE / ops::SLOT_COST;
 
 /// Whether folding an operation on these operands would walk more than
-/// [`MAX_FOLDED_ITEMS`] items (or, for `*`, create a container holding
-/// more).
+/// [`MAX_FOLDED_ITEMS`] items or serialize more than [`MAX_FOLDED_SIZE`]
+/// bytes (or, for `*`, create a container holding more).
 fn exceeds_fold_walk(op: Option<BinOpKind>, left: &Value, right: &Value) -> bool {
     let items = |v: &Value| ops::deep_item_count(v, MAX_FOLDED_ITEMS);
+    let bytes = |v: &Value| ops::deep_serialized_bytes(v, MAX_FOLDED_SIZE);
     if let Some(BinOpKind::Mul) = op {
         let (repeated, n) = if left.as_usize().is_some() {
             (right, left)
@@ -265,9 +266,13 @@ fn exceeds_fold_walk(op: Option<BinOpKind>, left: &Value, right: &Value) -> bool
             (left, right)
         };
         let n = n.as_usize().unwrap_or(0) as u64;
-        return items(repeated).saturating_mul(n) > MAX_FOLDED_ITEMS;
+        return items(repeated).saturating_mul(n) > MAX_FOLDED_ITEMS
+            || bytes(repeated).saturating_mul(n) > MAX_FOLDED_SIZE;
     }
-    items(left) > MAX_FOLDED_ITEMS || items(right) > MAX_FOLDED_ITEMS
+    items(left) > MAX_FOLDED_ITEMS
+        || items(right) > MAX_FOLDED_ITEMS
+        || bytes(left) > MAX_FOLDED_SIZE
+        || bytes(right) > MAX_FOLDED_SIZE
 }
 
 fn eval_binop(op: BinOpKind, left: &Value, right: &Value) -> Option<Value> {

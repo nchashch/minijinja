@@ -135,6 +135,24 @@ pub fn safe(v: String) -> Value {
     Value::from_safe_string(v)
 }
 
+pub(crate) fn safe_fueled(state: &State, value: &Value) -> Result<Value, Error> {
+    ok!(state.undefined_behavior().assert_value_not_undefined(value));
+    if value.is_safe() {
+        return Ok(value.clone());
+    }
+    if let Some(s) = value.as_str() {
+        ok!(state.ensure_bytes(s.len()));
+        return Ok(Value::from_safe_string(s.to_owned()));
+    }
+    ok!(state.charge_walk(value));
+    ok!(state.ensure_serialized(value));
+    let rv = value.to_string();
+    if value.as_object().is_some() {
+        ok!(state.charge_serialized(rv.len()));
+    }
+    Ok(Value::from_safe_string(rv))
+}
+
 /// Escapes a string.  By default to HTML.
 ///
 /// By default this filter is also registered under the alias `e`.  Note that
@@ -163,6 +181,9 @@ pub fn escape(state: &mut State, v: &Value) -> Result<Value, Error> {
             AutoEscape::Html => crate::utils::html_escaped_len(s),
             _ => s.len(),
         }));
+    } else if v.as_object().is_some() {
+        ok!(state.charge_walk(v));
+        ok!(state.ensure_serialized(v));
     }
     let mut rv = match v.as_str() {
         Some(s) => String::with_capacity(s.len()),
@@ -817,6 +838,10 @@ mod builtins {
                 let text = match item.as_str() {
                     Some(string) => string,
                     None => {
+                        if item.as_object().is_some() {
+                            ok!(state.charge_walk(&item));
+                            ok!(state.ensure_serialized(&item));
+                        }
                         formatted = item.to_string();
                         &formatted
                     }
@@ -841,6 +866,10 @@ mod builtins {
                 let text = if item.is_safe() {
                     item.as_str().unwrap()
                 } else {
+                    if item.as_object().is_some() {
+                        ok!(state.charge_walk(&item));
+                        ok!(state.ensure_serialized(&item));
+                    }
                     formatted = ok!(state.format(item));
                     &formatted
                 };
@@ -1744,6 +1773,7 @@ mod builtins {
             value.clone()
         } else {
             ok!(state.charge_walk(value));
+            ok!(state.ensure_serialized(value));
             let rv = value.to_string();
             if value.as_object().is_some() {
                 ok!(state.charge_serialized(rv.len()));
@@ -1950,6 +1980,10 @@ mod builtins {
             Some(indent) => crate::json::JsonStyle::Pretty(indent),
             None => crate::json::JsonStyle::Spaced,
         };
+        if let Some(state) = state {
+            ok!(state.charge_walk(value));
+            ok!(state.ensure_serialized(value));
+        }
         // When this filter is used the return value is safe for both HTML and JSON
         let limit = state.and_then(|state| state.serialized_limit());
         let rv = ok!(
@@ -2727,6 +2761,8 @@ mod builtins {
     }
 
     pub(crate) fn pprint_fueled(state: &State, value: &Value) -> Result<String, Error> {
+        ok!(state.charge_walk(value));
+        ok!(state.ensure_serialized(value));
         let rv = pprint(value);
         ok!(state.charge_serialized(rv.len()));
         Ok(rv)

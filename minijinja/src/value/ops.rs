@@ -975,6 +975,71 @@ pub(crate) fn deep_item_count(value: &Value, limit: u64) -> u64 {
     count
 }
 
+/// Estimates how many bytes serializing `value` deeply will produce, counted
+/// up to `limit` (past it, the walk stops early and `limit + 1` is returned).
+///
+/// Unlike [`deep_item_count`], this also counts the byte lengths of strings
+/// and byte slices held inside containers, so a lazily repeated sequence of
+/// moderate strings (`[s] * N`) is caught before allocation.
+pub(crate) fn deep_serialized_bytes(value: &Value, limit: u64) -> u64 {
+    if value.as_object().is_none() {
+        return value
+            .as_str()
+            .map_or_else(|| value.as_bytes().map_or(0, |b| b.len() as u64), |s| s.len() as u64);
+    }
+    let mut bytes = 0u64;
+    let mut pending: Vec<Box<dyn Iterator<Item = Value>>> =
+        vec![Box::new(std::iter::once(value.clone()))];
+    while let Some(items) = pending.last_mut() {
+        let Some(item) = items.next() else {
+            pending.pop();
+            continue;
+        };
+        if let Some(s) = item.as_str() {
+            bytes = bytes.saturating_add(s.len() as u64).saturating_add(2);
+            if bytes > limit {
+                return limit.saturating_add(1);
+            }
+            continue;
+        }
+        if let Some(b) = item.as_bytes() {
+            bytes = bytes.saturating_add(b.len() as u64).saturating_add(2);
+            if bytes > limit {
+                return limit.saturating_add(1);
+            }
+            continue;
+        }
+        let Some(obj) = item.as_object() else {
+            bytes = bytes.saturating_add(1);
+            if bytes > limit {
+                return limit.saturating_add(1);
+            }
+            continue;
+        };
+        let len = obj.enumerator_len();
+        if len.is_some_and(|len| bytes.saturating_add(len as u64) > limit) {
+            return limit.saturating_add(1);
+        }
+        let nested: Option<Box<dyn Iterator<Item = Value>>> = match obj.repr() {
+            ObjectRepr::Map => obj.try_iter_pairs().map(|pairs| {
+                Box::new(pairs.flat_map(|(k, v)| [k, v])) as Box<dyn Iterator<Item = Value>>
+            }),
+            ObjectRepr::Seq | ObjectRepr::Iterable if len.is_some() => obj
+                .try_iter()
+                .map(|iter| Box::new(iter) as Box<dyn Iterator<Item = Value>>),
+            _ => None,
+        };
+        if let Some(nested) = nested {
+            bytes = bytes.saturating_add(len.unwrap_or(0) as u64);
+            if bytes > limit {
+                return limit.saturating_add(1);
+            }
+            pending.push(nested);
+        }
+    }
+    bytes
+}
+
 /// Charges fuel for comparing two values.
 ///
 /// Comparing containers needs to visit their items, nested ones included,

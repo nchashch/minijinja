@@ -64,7 +64,7 @@ pub fn escape_formatter(out: &mut Output, state: &mut State, value: &Value) -> R
 
 fn build_builtin_filters() -> BTreeMap<Cow<'static, str>, Value> {
     let mut rv = BTreeMap::new();
-    rv.insert("safe".into(), Value::from_function(filters::safe));
+    rv.insert("safe".into(), Value::from_function(filters::safe_fueled));
     let escape = Value::from_function(filters::escape);
     rv.insert("escape".into(), escape.clone());
     rv.insert("e".into(), escape);

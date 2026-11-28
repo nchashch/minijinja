@@ -193,3 +193,61 @@ fn test_tojson_indent_is_bounded_by_fuel() {
         "{\n  \"a\": [\n    1\n  ]\n}|{}"
     );
 }
+
+#[test]
+fn test_container_of_strings_serialization_fails_before_allocating() {
+    // A lazily repeated list of moderate strings has few items (passing
+    // deep_item_count) but serializes to tens or hundreds of megabytes.
+    // Every serialization operator/filter must fail OutOfFuel *before*
+    // allocating the huge string (not after via post-hoc charge_serialized).
+    let mut env = Environment::new();
+    env.set_fuel(Some(10_000));
+
+    let sources = [
+        "{% set s = 'x' * 50000 %}{{ (([s] * 600) ~ '') | length }}",
+        "{% set s = 'x' * 50000 %}{{ ('' ~ ([s] * 600)) | length }}",
+        "{% set s = 'x' * 50000 %}{{ ([s] * 600) | string | length }}",
+        "{% set s = 'x' * 50000 %}{{ ([s] * 600) | pprint | length }}",
+        "{% set s = 'x' * 50000 %}{{ ([s] * 600) | tojson | length }}",
+        "{% set s = 'x' * 50000 %}{{ ([s] * 600) | safe | length }}",
+        "{% set s = 'x' * 50000 %}{{ ([s] * 600) | escape | length }}",
+        "{% set s = 'x' * 50000 %}{{ [[s] * 600] | join | length }}",
+        "{% set s = 'x' * 50000 %}{{ [s] * 600 }}",
+    ];
+    for source in sources {
+        env.add_template("test", source).unwrap();
+        let t = env.get_template("test").unwrap();
+        let started = std::time::Instant::now();
+        let err = t.render(()).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::OutOfFuel, "{source}: {err}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(50),
+            "{source} took {:?} — serialized before failing fuel",
+            started.elapsed()
+        );
+    }
+
+    // Constant folding must also decline folding a repeated container of
+    // large strings at compile time.
+    let fold_src = "{{ (['x' * 50000] * 1000) ~ '' }}";
+    let started = std::time::Instant::now();
+    env.add_template("fold", fold_src).unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(50),
+        "compile-time folding took {:?}",
+        started.elapsed()
+    );
+    let err = env.get_template("fold").unwrap().render(()).unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::OutOfFuel);
+
+    // Small legitimate uses keep working identically.
+    env.add_template(
+        "ok",
+        "{{ (['a', 'b'] ~ '!') }}|{{ ['a'] | safe }}|{{ ['<b>'] | escape }}|{{ [['a', 'b']] | join }}",
+    )
+    .unwrap();
+    assert_eq!(
+        env.get_template("ok").unwrap().render(()).unwrap(),
+        "['a', 'b']!|['a']|[&#x27;&lt;b&gt;&#x27;]|['a', 'b']"
+    );
+}
